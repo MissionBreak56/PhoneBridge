@@ -3,7 +3,7 @@
 Use o celular Android como **microfone** ou **alto-falante** do PC pelo Wi-Fi, sem anúncios e sem telemetria.
 O app do PC roda em **Windows 10/11** e **Linux**; o app do celular precisa de **Android 7.0** (API 24) ou mais novo.
 
-Versão atual: **3.1.0** · [Baixar na página de Releases](../../releases/latest)
+Versão atual: **3.1.1** · [Baixar na página de Releases](../../releases/latest)
 
 ---
 
@@ -46,7 +46,7 @@ Na página de [Releases](../../releases/latest):
 
 | Arquivo | Para quê |
 |---|---|
-| `PhoneBridge-android.apk` | App do celular (APK de depuração; é preciso permitir a instalação de fontes desconhecidas e, ao trocar de versão, desinstalar a anterior) |
+| `PhoneBridge-android.apk` | App Android (APK de release assinado; atualizações também podem ser verificadas e baixadas dentro do app) |
 | `PhoneBridgeSetup.exe` | Instalador para Windows (atalhos, iniciar com o Windows, Firewall e redes privadas) |
 | `PhoneBridgeServer.exe` | Versão portátil para Windows, sem instalar |
 | `PhoneBridgeServer-linux.tar.gz` | Servidor para Linux (binário único) |
@@ -73,6 +73,8 @@ O microfone virtual é criado quando o programa abre e removido quando ele fecha
 ### Android
 
 Instale o `PhoneBridge-android.apk`. Na primeira vez o app pede permissão para usar o **microfone** (e para **notificações**, no Android 13+). PC e celular precisam estar na **mesma rede**.
+
+Para atualizar depois da instalação da versão 3.1.1, abra o menu principal e use **Verificar atualizações**. O app consulta as Releases do GitHub, baixa o APK e confere o SHA-256, o pacote, a versão e o certificado oficial antes de abrir o instalador do Android. O sistema ainda exige a confirmação final da instalação. Quem está na versão 3.1.0 precisa instalar a 3.1.1 uma vez pelo método atual; depois poderá usar o atualizador integrado.
 
 ## Conectar o celular ao PC
 
@@ -179,7 +181,7 @@ gradle assembleDebug
 cd pc
 pip install -r requirements.txt pytest
 python server.py            # --tray inicia escondido na bandeja e liga o servidor
-python -m pytest tests -q   # 63 testes: protocolo, pareamento, autenticação, criptografia, sessões, atualizador, sysutil
+python -m pytest tests -q   # testes de protocolo, pareamento, autenticação, criptografia, sessões, atualizador e sysutil
 ```
 
 Dependências: `numpy`, `pyaudiowpatch` (só Windows), `pystray`, `Pillow`, `qrcode`, `opuslib-next` e `cryptography`. O Opus precisa da biblioteca nativa: `opus.dll` no Windows e `libopus.so.0` no Linux; sem ela o programa funciona só em PCM. No Linux também é preciso o Tk (`python3-tk`).
@@ -195,7 +197,7 @@ O workflow [`build.yml`](.github/workflows/build.yml) compila tudo no GitHub Act
 - **Windows:** roda os testes, gera o `PhoneBridgeServer.exe` com PyInstaller (com o `opus.dll` do vcpkg dentro), abre o `.exe` para um teste de fumaça e monta o `PhoneBridgeSetup.exe` com o Inno Setup (`installer/`).
 - **Linux:** roda os testes, gera o binário com PyInstaller (Ubuntu 22.04, para funcionar em distros mais antigas) e faz o teste de fumaça sob Xvfb.
 
-Cada push em `main` compila e testa. Para **lançar uma release**, rode o workflow **Build** manualmente (Actions → Build → Run workflow) informando a versão, por exemplo `v3.0.1`; ele gera `SHA256SUMS`, assina a lista (Ed25519), **verifica tudo** e publica os arquivos. Segredos usados: `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` e `UPDATE_SIGNING_KEY` (veja [CONTRIBUTING.md](CONTRIBUTING.md)).
+Cada push em `main` compila e testa. Para **lançar uma release**, rode o workflow **Build** manualmente (Actions → Build → Run workflow) informando a versão, por exemplo `v3.1.1`; ele gera `SHA256SUMS`, assina a lista (Ed25519), **verifica tudo** e publica os arquivos. A release 3.1.1 foi publicada com APK Android assinado, instalador e executável portátil do Windows, pacote Linux, hashes e assinatura Ed25519. Segredos usados: `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` e `UPDATE_SIGNING_KEY` (veja [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Estrutura do repositório
 
@@ -245,7 +247,7 @@ PhoneBridge 2.x e anteriores não usam pareamento nem criptografia. Por seguran�
 - **Criptografia própria sobre TCP, não TLS:** o protocolo usa pareamento por chave compartilhada (sem certificados) com AES-256-GCM; não há sigilo futuro. Quem vê o QR code na tela pode parear; mostre-o só ao seu celular.
 - A interface do Android continua em Views/Material (não foi migrada para Compose) e não há histórico de conexões nem favoritos.
 - Gravação só em WAV (FLAC, OGG e MP3 não foram implementados).
-- O APK é assinado com a chave de release do projeto; quem instalou versões antigas (assinadas com chave de depuração) precisa **desinstalar** antes de instalar a 3.0.0, uma vez.
+- Quem ainda estiver na versão 3.1.0 precisa instalar a 3.1.1 uma vez pelo método atual; depois disso, o atualizador integrado pode ser usado nas próximas versões. O Android sempre solicita confirmação antes de instalar o APK.
 - Um celular por modo (microfone e alto-falante podem ser celulares diferentes).
 - O Opus só é usado com áudio de 48 kHz; senão volta para PCM. Não há reamostragem.
 - O modo microfone no Windows depende do VB-Cable (não dá para embutir um driver próprio).
@@ -265,6 +267,7 @@ Este repositório ainda **não tem um arquivo de licença** para o código do Ph
 
 ## Histórico de versões
 
+- **3.1.1** — Corrige a consulta de Releases do GitHub no PC (HTTP 415); adiciona atualizador integrado no Android com download, progresso e validação de SHA-256, pacote, versão e certificado; retoma a instalação após a permissão para fontes desconhecidas; reforça a validação de redirecionamentos e limites de download.
 - **3.1.0** — Pareamento com confirmação no PC (janela com código de 6 dígitos), renovação automática do pareamento perdido, fechar a janela do QR não cancela mais o pareamento.
 - **3.0.1** — Menu de Configurações do Android restaurado.
 - **3.0.0** — Segurança: pareamento por QR, autenticação mútua, criptografia AES-256-GCM, limites e bloqueio de tentativas, só rede local; heartbeat e expiração de sessões; fila de áudio por duração (sem `available()`); atualizador assinado; gravação WAV; diagnóstico; APK de release assinado e SHA-256. Veja o [CHANGELOG.md](CHANGELOG.md).
