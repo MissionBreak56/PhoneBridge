@@ -143,6 +143,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Pacotes do sistema
         run: |
           sudo apt-get update
@@ -150,7 +153,7 @@ jobs:
       - name: Dependências e testes
         working-directory: pc
         run: |
-          python3 -m venv .venv
+          python -m venv .venv
           . .venv/bin/activate
           pip install -r requirements.txt pyinstaller pytest
           python -m pytest tests -q > /tmp/pytest.txt 2>&1 || { cat /tmp/pytest.txt | tail -40; bash ../.github/ci-fail.sh "pytest (Linux)" /tmp/pytest.txt; exit 1; }
