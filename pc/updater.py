@@ -53,15 +53,42 @@ def is_newer(candidate, current=APP_VERSION):
 
 def _check_url(url):
     p = urllib.parse.urlparse(url)
-    if p.scheme != "https" or p.hostname not in ALLOWED_HOSTS:
+    if (
+        p.scheme != "https"
+        or p.hostname not in ALLOWED_HOSTS
+        or p.username is not None
+        or p.password is not None
+        or (p.port is not None and p.port != 443)
+    ):
         raise UpdateError(f"endereço não permitido: {url}")
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Impede que uma URL autorizada redirecione para HTTP ou para outro host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(newurl)
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        if old.scheme == "https" and new.scheme != "https":
+            raise UpdateError("redirecionamento HTTPS inseguro recusado")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _open(url, timeout=20):
     _check_url(url)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
-    return urllib.request.urlopen(req, timeout=timeout)
-
+    parsed = urllib.parse.urlparse(url)
+    headers = {"User-Agent": USER_AGENT}
+    if parsed.hostname == "api.github.com":
+        # Endpoints JSON do GitHub API rejeitam application/octet-stream (HTTP 415).
+        headers["Accept"] = "application/vnd.github+json"
+        headers["X-GitHub-Api-Version"] = "2026-03-10"
+    else:
+        # Assets binários do Releases precisam do media type de download.
+        headers["Accept"] = "application/octet-stream"
+    req = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 def _read_limited(url, limit):
     with _open(url) as r:

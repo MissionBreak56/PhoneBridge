@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.1.1 — 2026-12-10
+
+### Correções
+- PC: consulta ao GitHub Releases usa application/vnd.github+json na API JSON; downloads de assets continuam usando application/octet-stream, eliminando o HTTP 415.
+- Android: opção Verificar atualizações no menu principal consulta a release pelo app, baixa o APK com indicador de progresso e valida SHA-256, pacote, versão e certificado oficial antes de abrir o instalador Android.
+- Android: fluxo de permissão para instalação de apps desconhecidos retoma a instalação verificada quando o usuário retorna ao PhoneBridge.
+- A atualização silenciosa não é permitida pelo Android: o instalador do sistema pede a confirmação final. Quem ainda estiver na 3.1.0 precisa instalar a 3.1.1 uma vez pelo método atual; depois poderá usar as atualizações dentro do app.
+
+### Segurança e testes
+- Certificado oficial do APK fixado no atualizador Android e conferido contra o APK publicado no GitHub.
+- Redirecionamentos HTTPS limitados aos hosts permitidos do GitHub, com limites de tamanho de resposta e download.
+- Testes unitários adicionados para comparação de versões e validação do digest SHA-256.
+
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/); versões seguem [SemVer](https://semver.org/lang/pt-BR/).
 
 ## 3.1.0 — 2026-11-24

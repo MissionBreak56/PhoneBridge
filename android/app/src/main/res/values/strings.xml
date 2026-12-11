@@ -104,4 +104,16 @@
         <item>1</item>
         <item>2</item>
     </string-array>
+    <string name="check_updates">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_latest">PhoneBridge is up to date.</string>
+    <string name="update_available_title">Update available: %1$s</string>
+    <string name="update_available_message">%1$s is ready to download.\n\n%2$s\n\nThe APK will be verified and the Android installer will open.</string>
+    <string name="update_downloading">Downloading and verifying update…</string>
+    <string name="update_download_progress">%1$d%% · %2$s / %3$s</string>
+    <string name="update_download_install">Download and install</string>
+    <string name="update_downloaded">APK verified. Opening Android installer…</string>
+    <string name="update_error">Could not update PhoneBridge: %1$s</string>
+    <string name="update_install_permission">Allow PhoneBridge to install updates from this source in the next Android screen. Return here to continue.</string>
+    <string name="update_install_permission_denied">Permission to install updates was not granted.</string>
 </resources>

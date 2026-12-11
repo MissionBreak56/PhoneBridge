@@ -9,3 +9,12 @@ local.properties
 dist-installer/
 .venv/
 *.dll
+
+# Artefatos locais de compilação e testes
+PhoneBridgeServer.exe
+*-local.log
+
+# Builds temporários e cópias de segurança locais
+build-*/
+dist-*/
+PhoneBridgeServer-before-*.exe

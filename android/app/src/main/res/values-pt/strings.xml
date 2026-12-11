@@ -87,4 +87,16 @@
         <item>Claro</item>
         <item>Escuro</item>
     </string-array>
+    <string name="check_updates">Verificar atualizações</string>
+    <string name="update_checking">Verificando atualizações…</string>
+    <string name="update_latest">O PhoneBridge já está atualizado.</string>
+    <string name="update_available_title">Atualização disponível: %1$s</string>
+    <string name="update_available_message">%1$s está disponível para instalação.\n\n%2$s\n\nO APK será verificado e o instalador do Android será aberto.</string>
+    <string name="update_downloading">Baixando e verificando atualização…</string>
+    <string name="update_download_progress">%1$d%% · %2$s / %3$s</string>
+    <string name="update_download_install">Baixar e instalar</string>
+    <string name="update_downloaded">APK verificado. Abrindo o instalador do Android…</string>
+    <string name="update_error">Não foi possível atualizar o PhoneBridge: %1$s</string>
+    <string name="update_install_permission">Na próxima tela do Android, permita que o PhoneBridge instale atualizações desta fonte. Depois, volte para continuar.</string>
+    <string name="update_install_permission_denied">A permissão para instalar atualizações não foi concedida.</string>
 </resources>

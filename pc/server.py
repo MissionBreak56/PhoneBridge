@@ -973,9 +973,35 @@ class App:
 
 
 if __name__ == "__main__":
+    if "--check-opus" in sys.argv:
+        try:
+            if not pr.opus_available():
+                raise RuntimeError("libopus não foi carregada")
+            encoder = pr.OpusEncoder(1, 32000, "voip")
+            packet = encoder.encode(bytes(1920))
+            decoded = pr.OpusDecoder(1).decode(packet)
+            if len(decoded) != 1920:
+                raise RuntimeError("tamanho inesperado no teste de ida e volta Opus")
+        except Exception as exc:  # noqa: BLE001 - teste do executável empacotado
+            print(f"Falha no teste Opus: {exc}", file=sys.stderr)
+            raise SystemExit(2)
+        raise SystemExit(0)
+
+    if "--check-updater" in sys.argv:
+        try:
+            release = updater.check()
+            if release is None:
+                print("GitHub Releases API OK")
+            else:
+                print(f"Atualização disponível: {release['tag']}")
+        except Exception as exc:  # noqa: BLE001 - teste para o executável empacotado
+            print(f"Falha ao consultar atualizações: {exc}", file=sys.stderr)
+            raise SystemExit(3)
+        raise SystemExit(0)
+
     lock = acquire_single_instance()
     if lock is None:
-        raise SystemExit(0)  # já está aberto: a janela existente foi trazida à frente
+        raise SystemExit(0)
     root = tk.Tk()
     App(root, lock, start_hidden="--tray" in sys.argv)
     root.mainloop()

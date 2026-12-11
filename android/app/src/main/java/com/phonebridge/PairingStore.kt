@@ -57,6 +57,7 @@ class PairingStore(context: Context) {
 
     private fun decrypt(text: String): ByteArray? = try {
         val raw = Base64.decode(text, Base64.NO_WRAP)
+        if (raw.size < 12 + 16) throw IllegalArgumentException("dados de pareamento truncados")
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 0, 12))
         c.doFinal(raw, 12, raw.size - 12)
@@ -71,11 +72,17 @@ class PairingStore(context: Context) {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val secret = decrypt(o.optString("secret")) ?: continue
-            if (secret.size != 32 || o.optString("pid").length != 16) continue
+            val pcid = o.optString("pcid")
+            val pid = o.optString("pid")
+            val host = o.optString("host")
+            val port = o.optInt("port", 5800)
+            if (secret.size != 32 || !pcid.matches(Regex("[0-9a-fA-F]{16}")) ||
+                !pid.matches(Regex("[0-9a-fA-F]{16}")) || host.isBlank() || host.length > 253 ||
+                host.any { it.isWhitespace() || it.isISOControl() } || port !in 1..65535) continue
             list.add(
                 PairedPc(
-                    o.optString("pcid"), o.optString("name"), o.optString("host"), o.optInt("port", 5800),
-                    o.optString("pid"), secret, o.optLong("last", 0)
+                    pcid.lowercase(), o.optString("name").take(64), host, port,
+                    pid.lowercase(), secret, o.optLong("last", 0)
                 )
             )
         }
@@ -126,8 +133,10 @@ class PairingLink(val host: String, val port: Int, val pcid: String, val pid: St
                 val pid = params["pid"] ?: return null
                 val pcid = params["id"] ?: return null
                 val k = Base64.decode(params["k"] ?: return null, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-                if (pid.length != 16 || pcid.length != 16 || k.size != 32) return null
-                PairingLink(uri.host, if (uri.port > 0) uri.port else 5800, pcid, pid, k, params["n"] ?: uri.host)
+                val port = if (uri.port == -1) 5800 else uri.port
+                if (!pid.matches(Regex("[0-9a-fA-F]{16}")) ||
+                    !pcid.matches(Regex("[0-9a-fA-F]{16}")) || k.size != 32 || port !in 1..65535) return null
+                PairingLink(uri.host, port, pcid.lowercase(), pid.lowercase(), k, (params["n"] ?: uri.host).take(64))
             } catch (_: Exception) {
                 null
             }

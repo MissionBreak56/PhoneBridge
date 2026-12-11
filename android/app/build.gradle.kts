@@ -4,6 +4,9 @@ plugins {
 }
 
 android {
+    buildFeatures {
+        buildConfig = true
+    }
     namespace = "com.phonebridge"
     compileSdk = 34
 
@@ -11,8 +14,8 @@ android {
         applicationId = "com.phonebridge"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "3.1.0"
+        versionCode = 9
+        versionName = "3.1.1"
     }
 
     // Assinatura de release: vem de variáveis de ambiente (GitHub Secrets no CI). Nada de senha ou keystore no código.

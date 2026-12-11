@@ -89,6 +89,50 @@ class SecureChannelTest {
     }
 
     @Test
+    fun acceptPayloadIsStrictlyValidated() {
+        val valid = java.nio.ByteBuffer.allocate(16)
+            .putInt(48000).put(2.toByte()).put(1.toByte())
+            .put(ByteArray(8) { it.toByte() }).putShort(2000.toShort()).array()
+        val accepted = parseAcceptPayload(valid)
+        assertEquals(48000, accepted.rate)
+        assertEquals(2, accepted.channels)
+        assertEquals(1, accepted.codec)
+        assertEquals(2000, accepted.heartbeatMs)
+
+        val invalidRate = valid.copyOf().also {
+            java.nio.ByteBuffer.wrap(it).putInt(0, Int.MAX_VALUE)
+        }
+        try {
+            parseAcceptPayload(invalidRate)
+            fail("taxa de áudio inválida deveria ser recusada")
+        } catch (_: ProtocolException) {
+        }
+
+        val invalidChannels = valid.copyOf().also { it[4] = 8 }
+        try {
+            parseAcceptPayload(invalidChannels)
+            fail("número de canais inválido deveria ser recusado")
+        } catch (_: ProtocolException) {
+        }
+
+        try {
+            parseAcceptPayload(valid + byteArrayOf(0))
+            fail("payload com bytes excedentes deveria ser recusado")
+        } catch (_: ProtocolException) {
+        }
+    }
+
+    @Test
+    fun recordWriterRejectsInvalidSlices() {
+        val writer = RecordWriter(Crypto.random(32))
+        try {
+            writer.seal(Proto3.T_AUDIO, byteArrayOf(1, 2), 1, 5)
+            fail("slice fora do array deveria ser recusado")
+        } catch (_: ProtocolException) {
+        }
+    }
+
+    @Test
     fun oversizeRecordIsRefusedByWriter() {
         try {
             RecordWriter(Crypto.random(32)).seal(Proto3.T_AUDIO, ByteArray(Proto3.MAX_PLAINTEXT))

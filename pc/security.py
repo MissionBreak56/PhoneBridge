@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import struct
+import tempfile
 import threading
 import time
 
@@ -108,10 +109,14 @@ class RecordWriter:
         self.lock = threading.Lock()
 
     def seal(self, rtype, payload=b""):
+        if not isinstance(rtype, int) or not 0 <= rtype <= 0xFF:
+            raise ProtocolError("tipo de registro inválido")
         plain = bytes([rtype]) + payload
         if len(plain) > MAX_PLAINTEXT:
             raise ProtocolError("registro grande demais")
         with self.lock:
+            if self.counter >= 1 << 64:
+                raise ProtocolError("limite de registros da sessão atingido")
             header = struct.pack(">H", len(plain) + TAG_LEN)
             ct = self.aes.encrypt(_nonce(self.counter), plain, header)
             self.counter += 1
@@ -124,6 +129,12 @@ class RecordReader:
         self.counter = 0
 
     def open(self, header, ciphertext):
+        if len(header) != 2 or len(ciphertext) < TAG_LEN + 1 or len(ciphertext) > MAX_CIPHERTEXT:
+            raise ProtocolError("tamanho de registro inválido")
+        if struct.unpack(">H", header)[0] != len(ciphertext):
+            raise ProtocolError("cabeçalho de registro inconsistente")
+        if self.counter >= 1 << 64:
+            raise ProtocolError("limite de registros da sessão atingido")
         try:
             plain = self.aes.decrypt(_nonce(self.counter), ciphertext, header)
         except InvalidTag:
@@ -157,28 +168,59 @@ def is_local_address(ip):
 
 # ----------------------------------------------------------------- limite de tentativas
 class AuthLimiter:
-    """Bloqueia por um tempo (crescente) endereços que erram a autenticação várias vezes."""
+    """Bloqueia tentativas inválidas sem permitir crescimento ilimitado de memória."""
 
-    def __init__(self, max_fails=5, window=60.0, base_block=60.0, max_block=900.0, clock=time.time):
+    def __init__(
+        self, max_fails=5, window=60.0, base_block=60.0, max_block=900.0,
+        clock=time.time, max_entries=4096,
+    ):
         self.max_fails, self.window = max_fails, window
         self.base_block, self.max_block = base_block, max_block
         self.clock = clock
+        self.max_entries = max(1, int(max_entries))
         self.lock = threading.Lock()
         self.fails = {}  # ip -> [timestamps]
         self.blocked_until = {}
         self.strikes = {}
+        self.last_seen = {}
+        self._operations = 0
+
+    def _remember_locked(self, ip, now):
+        if ip not in self.last_seen and len(self.last_seen) >= self.max_entries:
+            oldest = min(self.last_seen, key=self.last_seen.get)
+            self.last_seen.pop(oldest, None)
+            self.fails.pop(oldest, None)
+            self.blocked_until.pop(oldest, None)
+            self.strikes.pop(oldest, None)
+        self.last_seen[ip] = now
+        self._operations += 1
+        if self._operations % 64 == 0:
+            self._prune_locked(now)
+
+    def _prune_locked(self, now):
+        retention = max(self.window * 10, self.max_block * 2)
+        for ip, seen in list(self.last_seen.items()):
+            if now - seen <= retention or self.blocked_until.get(ip, 0) > now:
+                continue
+            self.last_seen.pop(ip, None)
+            self.fails.pop(ip, None)
+            self.blocked_until.pop(ip, None)
+            self.strikes.pop(ip, None)
+        for ip, until in list(self.blocked_until.items()):
+            if until <= now and ip not in self.last_seen:
+                self.blocked_until.pop(ip, None)
 
     def blocked(self, ip):
         with self.lock:
-            until = self.blocked_until.get(ip, 0)
             now = self.clock()
-            if until > now:
-                return until - now
-            return 0.0
+            self._remember_locked(ip, now)
+            until = self.blocked_until.get(ip, 0)
+            return max(0.0, until - now)
 
     def record_fail(self, ip):
         with self.lock:
             now = self.clock()
+            self._remember_locked(ip, now)
             lst = [t for t in self.fails.get(ip, []) if now - t < self.window]
             lst.append(now)
             self.fails[ip] = lst
@@ -192,6 +234,8 @@ class AuthLimiter:
 
     def record_success(self, ip):
         with self.lock:
+            now = self.clock()
+            self._remember_locked(ip, now)
             self.fails.pop(ip, None)
             self.strikes.pop(ip, None)
             self.blocked_until.pop(ip, None)
@@ -210,32 +254,115 @@ class DeviceRegistry:
         self._load()
 
     # -- arquivo
+    @staticmethod
+    def _valid_hex(value, length):
+        return (
+            isinstance(value, str)
+            and len(value) == length * 2
+            and all(ch in "0123456789abcdefABCDEF" for ch in value)
+        )
+
+    def _quarantine_corrupt_file(self):
+        if not os.path.exists(self.path):
+            return
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        backup = f"{self.path}.corrupt-{stamp}"
+        suffix = 1
+        while os.path.exists(backup):
+            backup = f"{self.path}.corrupt-{stamp}-{suffix}"
+            suffix += 1
+        try:
+            os.replace(self.path, backup)
+        except OSError:
+            # Não sobrescreve nem apaga o arquivo original quando não pode isolá-lo.
+            pass
+
     def _load(self):
         try:
             with open(self.path, encoding="utf-8") as f:
                 d = json.load(f)
-            devices = []
-            for e in d.get("devices", []):
-                if isinstance(e, dict) and isinstance(e.get("pid"), str) and isinstance(e.get("secret"), str):
-                    if len(bytes.fromhex(e["pid"])) == PID_LEN and len(base64.b64decode(e["secret"])) == PSK_LEN:
-                        devices.append(e)
-            pcid = d.get("pcid")
-            if isinstance(pcid, str) and len(pcid) == PID_LEN * 2:
-                self.data["pcid"] = pcid
-            self.data["devices"] = devices
-        except (OSError, ValueError, TypeError, AttributeError):
-            self._save()
+        except FileNotFoundError:
+            return
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self._quarantine_corrupt_file()
+            return
+        if not isinstance(d, dict):
+            self._quarantine_corrupt_file()
+            return
+
+        pcid = d.get("pcid")
+        if self._valid_hex(pcid, PID_LEN):
+            self.data["pcid"] = pcid.lower()
+
+        raw_devices = d.get("devices", [])
+        if not isinstance(raw_devices, list):
+            raw_devices = []
+
+        devices = []
+        seen = set()
+        for item in raw_devices:
+            if not isinstance(item, dict):
+                continue
+            pid = item.get("pid")
+            secret_text = item.get("secret")
+            if not self._valid_hex(pid, PID_LEN) or pid.lower() in seen:
+                continue
+            if not isinstance(secret_text, str):
+                continue
+            try:
+                secret = base64.b64decode(secret_text, validate=True)
+            except (ValueError, TypeError):
+                continue
+            if len(secret) != PSK_LEN:
+                continue
+            try:
+                created = float(item.get("created", self.clock()))
+                last_seen = float(item.get("last_seen", 0))
+                expires = float(item.get("expires", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not all(map(lambda n: n == n and abs(n) != float("inf"), (created, last_seen, expires))):
+                continue
+            devices.append({
+                "pid": pid.lower(),
+                "secret": base64.b64encode(secret).decode("ascii"),
+                "name": str(item.get("name", ""))[:MAX_NAME],
+                "created": created,
+                "last_seen": last_seen,
+                "last_ip": str(item.get("last_ip", ""))[:64],
+                "active": bool(item.get("active", False)),
+                "expires": expires,
+            })
+            seen.add(pid.lower())
+        self.data["devices"] = devices
 
     def _save(self):
+        directory = os.path.dirname(self.path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".devices-", suffix=".tmp", dir=directory)
         try:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            tmp = self.path + ".tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self.data, f)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(self.data, f, ensure_ascii=False, separators=(",", ":"))
+                f.flush()
+                os.fsync(f.fileno())
+            if os.name != "nt":
+                os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
-        except OSError:
-            pass
+            if os.name != "nt":
+                try:
+                    dir_fd = os.open(directory, os.O_RDONLY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                except OSError:
+                    pass
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
 
     # -- operações
     @property

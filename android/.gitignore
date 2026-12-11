@@ -1,0 +1,6 @@
+# Local Gradle state
+.gradle/
+build/
+app/build/
+local.properties
+*.iml

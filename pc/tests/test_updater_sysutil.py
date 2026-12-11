@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import urllib.request
 import zipfile
 
 import pytest
@@ -131,6 +132,21 @@ def test_url_allowlist():
     updater._check_url("https://github.com/MissionBreak56/PhoneBridge/releases/download/v1/a.exe")
 
 
+def test_updater_redirects_cannot_escape_allowlist():
+    handler = updater._SafeRedirectHandler()
+    request = urllib.request.Request("https://github.com/MissionBreak56/PhoneBridge/releases")
+    with pytest.raises(updater.UpdateError):
+        handler.redirect_request(request, None, 302, "Found", {}, "https://evil.example.com/file")
+    with pytest.raises(updater.UpdateError):
+        handler.redirect_request(request, None, 302, "Found", {}, "http://github.com/file")
+    with pytest.raises(updater.UpdateError):
+        updater._check_url("https://github.com:444/file")
+    allowed = handler.redirect_request(
+        request, None, 302, "Found", {}, "https://release-assets.githubusercontent.com/file"
+    )
+    assert allowed is not None and allowed.full_url.startswith("https://release-assets.githubusercontent.com/")
+
+
 def test_parse_sums():
     h = "ab" * 32
     assert updater.parse_sums(f"{h}  a.exe\n{h.upper()} *b.tar.gz\nlixo\n".encode()) == {"a.exe": h, "b.tar.gz": h}
@@ -182,3 +198,39 @@ def test_vbcable_refuses_without_pinned_hash(monkeypatch):
     monkeypatch.setattr(sysutil, "IS_WIN", True)
     monkeypatch.setattr(sysutil, "VBCABLE_SHA256", "")
     assert sysutil.install_vbcable(msgs.append) == "manual" and msgs
+
+
+def test_github_api_request_uses_json_media_type(monkeypatch):
+    captured = {}
+
+    class FakeOpener:
+        def open(self, request, timeout=20):
+            captured["request"] = request
+            captured["timeout"] = timeout
+            return FakeResp(b"{}")
+
+    monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *args: FakeOpener())
+    with updater._open(updater.API_LATEST) as response:
+        assert response.read() == b"{}"
+
+    request = captured["request"]
+    assert request.get_header("Accept") == "application/vnd.github+json"
+    assert request.get_header("X-github-api-version") == "2026-03-10"
+    assert request.get_header("User-agent") == updater.USER_AGENT
+
+
+def test_github_asset_request_keeps_binary_media_type(monkeypatch):
+    captured = {}
+
+    class FakeOpener:
+        def open(self, request, timeout=20):
+            captured["request"] = request
+            return FakeResp(b"asset")
+
+    monkeypatch.setattr(updater.urllib.request, "build_opener", lambda *args: FakeOpener())
+    with updater._open("https://github.com/MissionBreak56/PhoneBridge/releases/download/v3.1.0/a.apk") as response:
+        assert response.read() == b"asset"
+
+    request = captured["request"]
+    assert request.get_header("Accept") == "application/octet-stream"
+    assert request.get_header("X-github-api-version") is None

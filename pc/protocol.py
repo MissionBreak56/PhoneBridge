@@ -81,25 +81,28 @@ _opus = None
 
 
 def _bootstrap_opus_path():
-    """No executável do PyInstaller o libopus fica junto do programa (pasta temporária _MEIPASS).
-    O opuslib só procura pela biblioteca do sistema, então apontamos o caminho dela."""
+    """Localiza libopus junto ao módulo ou no diretório temporário do PyInstaller."""
     import ctypes.util
 
-    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(sys.argv[0] or "."))
-    os.environ["PATH"] = base + os.pathsep + os.environ.get("PATH", "")
-    if hasattr(os, "add_dll_directory") and os.path.isdir(base):
-        try:
-            os.add_dll_directory(base)
-        except OSError:
-            pass
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+    search_dirs = [base] if os.path.isdir(base) else []
+    if search_dirs:
+        os.environ["PATH"] = os.pathsep.join(search_dirs + [os.environ.get("PATH", "")])
+        if hasattr(os, "add_dll_directory"):
+            try:
+                os.add_dll_directory(base)
+            except OSError:
+                pass
+
     original = ctypes.util.find_library
 
     def find_library(name):
         if name == "opus":
-            for cand in ("opus.dll", "libopus.so.0", "libopus-0.dll"):
-                path = os.path.join(base, cand)
-                if os.path.isfile(path):
-                    return path
+            for directory in search_dirs:
+                for candidate in ("opus.dll", "libopus-0.dll", "libopus.so.0"):
+                    path = os.path.join(directory, candidate)
+                    if os.path.isfile(path):
+                        return path
         return original(name)
 
     ctypes.util.find_library = find_library

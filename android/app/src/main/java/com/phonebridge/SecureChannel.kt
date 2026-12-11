@@ -126,7 +126,11 @@ class RecordWriter(key: ByteArray) {
     /** Retorna cabeçalho (2 bytes, tamanho) + texto cifrado + tag. */
     @Synchronized
     fun seal(type: Int, payload: ByteArray, off: Int = 0, len: Int = payload.size - off): ByteArray {
+        if (type !in 0..255 || off < 0 || len < 0 || off > payload.size - len) {
+            throw ProtocolException("parâmetros do registro inválidos")
+        }
         if (1 + len > Proto3.MAX_PLAINTEXT) throw ProtocolException("registro grande demais")
+        if (counter == Long.MAX_VALUE) throw ProtocolException("limite de registros da sessão atingido")
         val total = 1 + len + Proto3.TAG_LEN
         val header = byteArrayOf((total shr 8).toByte(), (total and 0xFF).toByte())
         val plain = ByteArray(1 + len)
@@ -147,6 +151,13 @@ class RecordReader(key: ByteArray) {
 
     @Synchronized
     fun open(header: ByteArray, ciphertext: ByteArray): Pair<Int, ByteArray> {
+        if (header.size != 2 || ciphertext.size < Proto3.TAG_LEN + 1 ||
+            ciphertext.size > Proto3.MAX_PLAINTEXT + Proto3.TAG_LEN) {
+            throw ProtocolException("tamanho de registro inválido")
+        }
+        val encodedLength = ((header[0].toInt() and 0xFF) shl 8) or (header[1].toInt() and 0xFF)
+        if (encodedLength != ciphertext.size) throw ProtocolException("cabeçalho de registro inconsistente")
+        if (counter == Long.MAX_VALUE) throw ProtocolException("limite de registros da sessão atingido")
         val plain = try {
             cipher.init(Cipher.DECRYPT_MODE, keySpec, GCMParameterSpec(128, nonce(counter)))
             cipher.updateAAD(header)
@@ -163,6 +174,23 @@ class RecordReader(key: ByteArray) {
 }
 
 data class Accept(val rate: Int, val channels: Int, val codec: Int, val session: ByteArray, val heartbeatMs: Int)
+
+/** Valida limites antes de usar parâmetros recebidos pela rede para alocar buffers e abrir dispositivos de áudio. */
+internal fun parseAcceptPayload(payload: ByteArray): Accept {
+    if (payload.size != 16) throw ProtocolException("resposta de aceite malformada")
+    val rate = ((payload[0].toInt() and 0xFF) shl 24) or
+        ((payload[1].toInt() and 0xFF) shl 16) or
+        ((payload[2].toInt() and 0xFF) shl 8) or
+        (payload[3].toInt() and 0xFF)
+    val channels = payload[4].toInt() and 0xFF
+    val codec = payload[5].toInt() and 0xFF
+    val heartbeat = ((payload[14].toInt() and 0xFF) shl 8) or (payload[15].toInt() and 0xFF)
+    if (rate !in 8000..192000) throw ProtocolException("taxa de áudio inválida")
+    if (channels !in 1..2) throw ProtocolException("número de canais inválido")
+    if (codec !in 0..1 || (codec == 1 && rate != 48000)) throw ProtocolException("codec ou taxa incompatível")
+    if (heartbeat !in 500..10000) throw ProtocolException("intervalo de heartbeat inválido")
+    return Accept(rate, channels, codec, payload.copyOfRange(6, 14), heartbeat)
+}
 
 /** Canal de áudio autenticado e criptografado. */
 class V3Channel private constructor(
@@ -254,13 +282,7 @@ class V3Channel private constructor(
         send(Proto3.T_REQUEST, byteArrayOf(mode.toByte(), codecMask.toByte(), nm.size.toByte()) + nm)
         val (type, p) = readRecord()
         when (type) {
-            Proto3.T_ACCEPT -> {
-                if (p.size < 16) throw ProtocolException("resposta de aceite malformada")
-                val rate = ((p[0].toInt() and 0xFF) shl 24) or ((p[1].toInt() and 0xFF) shl 16) or
-                    ((p[2].toInt() and 0xFF) shl 8) or (p[3].toInt() and 0xFF)
-                val hb = ((p[14].toInt() and 0xFF) shl 8) or (p[15].toInt() and 0xFF)
-                return Accept(rate, p[4].toInt() and 0xFF, p[5].toInt() and 0xFF, p.copyOfRange(6, 14), hb)
-            }
+            Proto3.T_ACCEPT -> return parseAcceptPayload(p)
             Proto3.T_REJECT -> throw RejectedException(
                 if (p.isNotEmpty()) p[0].toInt() and 0xFF else 0,
                 if (p.size > 1) String(p, 1, p.size - 1, Charsets.UTF_8) else ""

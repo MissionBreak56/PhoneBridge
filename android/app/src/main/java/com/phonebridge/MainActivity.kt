@@ -24,11 +24,19 @@ import com.journeyapps.barcodescanner.ScanOptions
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import android.widget.TextView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val REQ_PERMISSIONS = 10
+        private const val REQ_INSTALL_SOURCE = 42
+        private const val REQ_INSTALL_APK = 43
+        private const val PREF_PENDING_UPDATE_APK = "pendingUpdateApk"
 
         /** Abre a tela do Android que permite ignorar a otimização de bateria deste app. */
         fun requestIgnoreBattery(a: android.app.Activity) {
@@ -302,12 +310,179 @@ class MainActivity : AppCompatActivity() {
         if (AudioService.state == AudioService.STATE_STOPPED) toggle() // um toque só: lê o QR e já conecta
     }
 
+
+    private fun checkForUpdates() {
+        Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show()
+        Thread({
+            try {
+                val update = AppUpdater.checkLatest()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (update == null) {
+                        MaterialAlertDialogBuilder(this)
+                            .setMessage(R.string.update_latest)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    } else {
+                        showUpdateAvailable(update)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        val reason = e.message ?: e.javaClass.simpleName
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle(R.string.check_updates)
+                            .setMessage(getString(R.string.update_error, reason))
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    }
+                }
+            }
+        }, "PhoneBridge-update-check").start()
+    }
+
+    private fun showUpdateAvailable(update: AvailableUpdate) {
+        val notes = update.notes.ifBlank { getString(R.string.update_latest) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.update_available_title, update.tag))
+            .setMessage(getString(R.string.update_available_message, update.tag, notes))
+            .setPositiveButton(R.string.update_download_install) { _, _ -> downloadUpdate(update) }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun downloadUpdate(update: AvailableUpdate) {
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding / 2, padding, padding)
+        }
+        val progressText = TextView(this).apply {
+            text = getString(R.string.update_downloading)
+            setPadding(0, 0, 0, (12 * resources.displayMetrics.density).toInt())
+        }
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            this.progress = 0
+            isIndeterminate = true
+        }
+        content.addView(progressText)
+        content.addView(progress)
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.update_downloading)
+            .setView(content)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        Thread({
+            try {
+                val apk = AppUpdater.downloadAndValidate(this, update) { downloaded, total ->
+                    runOnUiThread {
+                        if (!dialog.isShowing) return@runOnUiThread
+                        if (total > 0L) {
+                            val percent = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            progress.isIndeterminate = false
+                            progress.progress = percent
+                            progressText.text = getString(
+                                R.string.update_download_progress,
+                                percent,
+                                formatUpdateBytes(downloaded),
+                                formatUpdateBytes(total)
+                            )
+                        } else {
+                            progress.isIndeterminate = true
+                            progressText.text = getString(R.string.update_downloading)
+                        }
+                    }
+                }
+                runOnUiThread {
+                    if (dialog.isShowing) dialog.dismiss()
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(this, R.string.update_downloaded, Toast.LENGTH_LONG).show()
+                        installVerifiedUpdate(apk)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (dialog.isShowing) dialog.dismiss()
+                    if (!isFinishing && !isDestroyed) {
+                        val reason = e.message ?: e.javaClass.simpleName
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle(R.string.check_updates)
+                            .setMessage(getString(R.string.update_error, reason))
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    }
+                }
+            }
+        }, "PhoneBridge-update-download").start()
+    }
+
+    private fun formatUpdateBytes(bytes: Long): String =
+        String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+
+    private fun installVerifiedUpdate(apk: File) {
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            prefs.edit().putString(PREF_PENDING_UPDATE_APK, apk.absolutePath).apply()
+            Toast.makeText(this, R.string.update_install_permission, Toast.LENGTH_LONG).show()
+            try {
+                startActivityForResult(
+                    Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    ),
+                    REQ_INSTALL_SOURCE
+                )
+            } catch (e: Exception) {
+                prefs.edit().remove(PREF_PENDING_UPDATE_APK).apply()
+                Toast.makeText(this, e.message ?: getString(R.string.update_install_permission_denied), Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        launchApkInstaller(apk)
+    }
+
+    private fun launchApkInstaller(apk: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
+            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            }
+            startActivityForResult(intent, REQ_INSTALL_APK)
+        } catch (e: Exception) {
+            Toast.makeText(this, getString(R.string.update_error, e.message ?: "installer"), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Use Activity Result APIs when updating this screen.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_INSTALL_SOURCE) {
+            val path = prefs.getString(PREF_PENDING_UPDATE_APK, null)
+            if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) {
+                prefs.edit().remove(PREF_PENDING_UPDATE_APK).apply()
+                if (!path.isNullOrBlank() && File(path).isFile) launchApkInstaller(File(path))
+            } else {
+                prefs.edit().remove(PREF_PENDING_UPDATE_APK).apply()
+                Toast.makeText(this, R.string.update_install_permission_denied, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main_menu, menu)
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == R.id.action_updates) {
+            checkForUpdates()
+            return true
+        }
         if (item.itemId == R.id.action_settings) {
             startActivity(Intent(this, SettingsActivity::class.java))
             return true

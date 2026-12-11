@@ -29,10 +29,9 @@ jobs:
           pip install ruff
           ruff check pc --select E9,F63,F7,F82
       - name: Vulnerabilidades conhecidas nas dependências (pip-audit)
-        continue-on-error: true
         run: |
           pip install pip-audit
-          pip-audit -r pc/requirements.txt
+          pip-audit -r pc/requirements.txt -r pc/build-requirements.txt
       - name: Confere o hash do pacote do VB-Cable (aviso, não bloqueia)
         run: |
           pinned=$(grep -E '^VBCABLE_SHA256' pc/sysutil.py | sed -E 's/.*"([0-9a-f]*)".*/\1/')
@@ -52,11 +51,11 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: "8.13"
       - name: Testes unitários e APK de depuração
         working-directory: android
         run: |
-          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace > /tmp/out.txt 2>&1 || { bash ../.github/ci-fail.sh "Android build/testes" /tmp/out.txt; exit 1; }
+          bash ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace > /tmp/out.txt 2>&1 || { bash ../.github/ci-fail.sh "Android build/testes" /tmp/out.txt; exit 1; }
       - name: APK de release assinado (chave guardada nos GitHub Secrets)
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -93,12 +92,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Opus (vcpkg)
+      - name: Opus (pacote MSYS2 com SHA-256 fixo)
         shell: pwsh
+        working-directory: pc
         run: |
-          vcpkg install opus:x64-windows
-          $bin = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows\bin"
-          Copy-Item (Join-Path $bin "opus.dll") pc\opus.dll
+          python -m pip install -r build-requirements.txt
+          python fetch_opus.py
       - name: Dependências e testes
         shell: pwsh
         working-directory: pc
@@ -111,7 +110,12 @@ jobs:
         shell: pwsh
         working-directory: pc
         run: |
-          pyinstaller --onefile --noconsole --icon icon.ico --name PhoneBridgeServer --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder --add-binary "opus.dll;." server.py
+          pyinstaller --onefile --noconsole --icon icon.ico --name PhoneBridgeServer --hidden-import pystray._win32 --hidden-import PIL._tkinter_finder --add-binary "libopus-0.dll;." --add-data "licenses/opus/COPYING;licenses/opus" server.py
+      - name: Testa Opus dentro do executável one-file
+        shell: pwsh
+        run: |
+          $check = Start-Process -FilePath pc\dist\PhoneBridgeServer.exe -ArgumentList "--check-opus" -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "o EXE não conseguiu carregar a DLL Opus ou codificar/decodificar um frame" }
       - name: Teste de fumaça do .exe (abre e continua rodando)
         shell: pwsh
         run: |
@@ -125,7 +129,7 @@ jobs:
           $log = "$env:RUNNER_TEMP\inno.txt"
           choco install innosetup -y --no-progress *> $log
           $v = "${{ inputs.version }}".TrimStart('v')
-          if (-not $v) { $v = "3.1.0" }
+          if (-not $v) { $v = "3.1.1" }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer\phonebridge.iss *>> $log
           if ($LASTEXITCODE -ne 0) { bash .github/ci-fail.sh "Inno Setup" $log; exit 1 }
       - uses: actions/upload-artifact@v4

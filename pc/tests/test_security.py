@@ -1,5 +1,6 @@
 """Testes unitários da camada de segurança (chaves, registros cifrados, pareamento, limites)."""
 import base64
+import json
 import os
 import sys
 import tempfile
@@ -117,6 +118,47 @@ def test_registry_pending_pairing_expires_and_limit():
         reg.create_pairing()
     with pytest.raises(ValueError):
         reg.create_pairing()
+
+
+def test_auth_limiter_bounds_tracked_sources():
+    now = [1000.0]
+    lim = sec.AuthLimiter(max_fails=1, window=60, base_block=10, max_block=40,
+                          clock=lambda: now[0], max_entries=8)
+    for i in range(100):
+        lim.record_fail(f"192.0.2.{i}")
+    assert len(lim.last_seen) <= 8
+    assert len(lim.fails) <= 8
+    assert len(lim.blocked_until) <= 8
+
+
+def test_registry_skips_invalid_entries_without_losing_valid_pairings(tmp_path):
+    path = os.path.join(str(tmp_path), "devices.json")
+    good_secret = base64.b64encode(bytes(range(32))).decode()
+    data = {
+        "pcid": "ab" * 8,
+        "devices": [
+            {"pid": "cd" * 8, "secret": good_secret, "name": "válido", "created": 1,
+             "last_seen": 2, "last_ip": "192.0.2.1", "active": True, "expires": 0},
+            {"pid": "malformado", "secret": "not base64"},
+            {"pid": "ef" * 8, "secret": "!!!!"},
+        ],
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    registry = sec.DeviceRegistry(path)
+    assert registry.pcid == "ab" * 8
+    assert len(registry.list_devices()) == 1
+    assert registry.get_secret("cd" * 8) == bytes(range(32))
+
+
+def test_registry_quarantines_invalid_json_instead_of_overwriting(tmp_path):
+    path = os.path.join(str(tmp_path), "devices.json")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{invalid")
+    registry = sec.DeviceRegistry(path)
+    assert registry.list_devices() == []
+    assert not os.path.exists(path)
+    assert any(name.startswith("devices.json.corrupt-") for name in os.listdir(tmp_path))
 
 
 def test_registry_ignores_corrupt_file():
