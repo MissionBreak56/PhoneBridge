@@ -96,7 +96,18 @@ def extract_verified_files(package: Path) -> None:
 
         for name, target in OUTPUTS.items():
             target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged[name], target)
+            # Keep the final temporary file on the destination drive. The system
+            # temp directory may be on another drive on Windows CI runners.
+            fd, temporary_name = tempfile.mkstemp(
+                prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+            )
+            os.close(fd)
+            destination_tmp = Path(temporary_name)
+            try:
+                shutil.copyfile(staged[name], destination_tmp)
+                os.replace(destination_tmp, target)
+            finally:
+                destination_tmp.unlink(missing_ok=True)
 
 
 def main() -> int:
